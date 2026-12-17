@@ -1,0 +1,9 @@
+# Chỉ cho tools/local_cpu_host.py (host Qwen3-VL trên CPU khi không có Colab GPU)
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+transformers>=4.57
+accelerate
+qwen-vl-utils
+fastapi
+uvicorn
+psutil
+requests
