@@ -10,3 +10,5 @@ outputs/
 gradebook/
 .env
 *.zip
+.hf_cache/
+*.log

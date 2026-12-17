@@ -1,9 +1,6 @@
 {
-  "group_name": "TODO",
+  "group_name": "NguyenSyHuyKien",
   "members": [
-    {"name": "TODO", "student_id": "TODO", "role": "Infra & Sweep Lead"},
-    {"name": "TODO", "student_id": "TODO", "role": "Data & Probe Lead"},
-    {"name": "TODO", "student_id": "TODO", "role": "Core Pipeline Lead"},
-    {"name": "TODO", "student_id": "TODO", "role": "Stress Test & QA Lead"}
+    {"name": "Nguyễn Sỹ Huy Kiên", "student_id": "2A202603641", "role": "Infra & Sweep Lead, Data & Probe Lead, Core Pipeline Lead, Stress Test & QA Lead (làm một mình)"}
   ]
 }
