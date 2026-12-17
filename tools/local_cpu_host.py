@@ -21,6 +21,7 @@ import os
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
@@ -43,10 +44,68 @@ ap.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4)))
 args = ap.parse_args()
 
 torch.set_num_threads(args.threads)
+# oneDNN bf16 báo 'could not execute a primitive' trên trọng số mmap -> dùng kernel ATen thuần
+torch.backends.mkldnn.enabled = False
 MODEL_ID = args.model
 print("Loading", MODEL_ID, "on CPU (bfloat16)...", flush=True)
 processor = AutoProcessor.from_pretrained(MODEL_ID, min_pixels=DEFAULT_MIN_PIXELS, max_pixels=DEFAULT_MAX_PIXELS)
-model = AutoModelForImageTextToText.from_pretrained(MODEL_ID, dtype=torch.bfloat16, low_cpu_mem_usage=True)
+
+
+def load_shared_mmap(model_id):
+    """Nạp trọng số bằng mmap CHIA SẺ (file-backed) thay vì copy vào RAM riêng.
+
+    Máy 8 GB RAM đang chạy nhiều việc khác không đủ commit cho 4.3 GB trọng số (Windows os error 1455).
+    Vùng dữ liệu của file .safetensors đã là byte thô nên có thể map thẳng thành tensor bf16 (chỉ đọc).
+    """
+    import json as _json
+    import struct
+
+    from huggingface_hub import snapshot_download
+    from transformers import AutoConfig
+
+    snap = Path(snapshot_download(model_id, allow_patterns=["*.json", "*.safetensors"]))
+    config = AutoConfig.from_pretrained(snap)
+    with torch.device("meta"):
+        m = AutoModelForImageTextToText.from_config(config, dtype=torch.bfloat16)
+    sd = {}
+    dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+    for f in sorted(snap.glob("*.safetensors")):
+        real = f.resolve()
+        size = real.stat().st_size
+        with open(real, "rb") as fh:
+            n = struct.unpack("<Q", fh.read(8))[0]
+            header = _json.loads(fh.read(n))
+        base = 8 + n
+        storage = torch.UntypedStorage.from_file(str(real), shared=True, nbytes=size)
+        for name, meta in header.items():
+            if name == "__metadata__":
+                continue
+            dt = dtypes[meta["dtype"]]
+            s0, s1 = meta["data_offsets"]
+            t = torch.empty(0, dtype=dt)
+            t.set_(storage, (base + s0) // t.element_size(), torch.Size(meta["shape"]))
+            sd[name] = t
+    m.load_state_dict(sd, strict=False, assign=True)
+    m.tie_weights()  # lm_head.weight dùng chung embed_tokens (tie_word_embeddings=True)
+    still = [n for n, p_ in m.named_parameters() if p_.is_meta]
+    if still:
+        raise RuntimeError(f"còn {len(still)} tham số chưa nạp, ví dụ {still[:5]}")
+    # buffer không lưu trong checkpoint (rotary inv_freq) đang ở meta -> dựng lại 2 module rotary trên CPU
+    for mod_name, mod in list(m.named_modules()):
+        if any(b.is_meta for b in mod.buffers(recurse=False)):
+            sub = config.vision_config if "visual" in mod_name else config.text_config
+            parent_name, attr = mod_name.rsplit(".", 1)
+            setattr(m.get_submodule(parent_name), attr, type(mod)(sub))
+    left = [n for n, b in m.named_buffers() if b.is_meta]
+    if left:
+        raise RuntimeError(f"buffer còn ở meta: {left[:5]}")
+    return m
+
+
+if os.environ.get("LAB25_SHARED_MMAP", "1") == "1":
+    model = load_shared_mmap(MODEL_ID)
+else:
+    model = AutoModelForImageTextToText.from_pretrained(MODEL_ID, dtype=torch.bfloat16, low_cpu_mem_usage=True)
 model.eval()
 PROC = psutil.Process()
 print("Loaded. RSS =", round(PROC.memory_info().rss / 2**20), "MB", flush=True)
